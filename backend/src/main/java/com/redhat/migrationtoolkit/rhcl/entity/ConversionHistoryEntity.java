@@ -1,5 +1,6 @@
 package com.redhat.migrationtoolkit.rhcl.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.hibernate.orm.panache.PanacheEntity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -14,6 +15,8 @@ import java.time.ZoneOffset;
 @Table(name = "conversion_history")
 public class ConversionHistoryEntity extends PanacheEntity {
 
+    /** Back-reference; "histories" is ignored here to avoid infinite JSON recursion (project ↔ history). */
+    @JsonIgnoreProperties("histories")
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "project_id")
     public ProjectEntity project;

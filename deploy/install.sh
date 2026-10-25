@@ -429,7 +429,10 @@ deploy_frontend() {
   done
 
   log_info "$(msg 'npm install & vite build を実行中...' 'Running npm install & vite build...')"
+  # npm/vite launch child processes via `#!/usr/bin/env node`, so the selected Node must lead PATH too;
+  # otherwise vite runs under the default (older) node and fails (e.g. missing node:util styleText).
   (cd "$ROOT_DIR/frontend" && \
+    export PATH="$(dirname "$NODE_BIN"):$PATH" && \
     "$NODE_BIN" "$(dirname "$NODE_BIN")/npm" install --legacy-peer-deps --silent && \
     VITE_API_URL="$backend_url" "$NODE_BIN" "$(dirname "$NODE_BIN")/npx" vite build)
   log_ok "$(msg 'Vite ビルド完了' 'Vite build complete')"
