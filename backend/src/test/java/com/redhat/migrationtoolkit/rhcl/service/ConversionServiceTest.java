@@ -8,12 +8,20 @@ import com.redhat.migrationtoolkit.rhcl.model.Authentication;
 import com.redhat.migrationtoolkit.rhcl.model.Backend;
 import com.redhat.migrationtoolkit.rhcl.model.MappingRule;
 import com.redhat.migrationtoolkit.rhcl.model.Policy;
+import com.redhat.migrationtoolkit.rhcl.service.conversion.BackendType;
+import com.redhat.migrationtoolkit.rhcl.service.conversion.ReadmeNotes;
+import com.redhat.migrationtoolkit.rhcl.service.conversion.ReadmeSupport;
+import com.redhat.migrationtoolkit.rhcl.service.conversion.ResolvedBackend;
+import com.redhat.migrationtoolkit.rhcl.support.YamlAssertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -95,8 +103,8 @@ class ConversionServiceTest {
         ApiService svc = basicService("test-svc", "test-svc");
         svc.authentication = auth("jwt");
         Map<String, String> files = service.convert(svc, "my-namespace");
-        String gw = files.get("gateway.yaml");
-        assertTrue(gw.contains("namespace: my-namespace"));
+        Map<String, Object> gw = parseGateway(files.get("gateway.yaml"));
+        assertEquals("my-namespace", gatewayMetadata(gw).get("namespace"));
     }
 
     @Test
@@ -104,10 +112,10 @@ class ConversionServiceTest {
         ApiService svc = basicService("test-svc", "test-svc");
         svc.authentication = auth("jwt");
         Map<String, String> files = service.convert(svc, "ns");
-        String gw = files.get("gateway.yaml");
-        assertTrue(gw.contains("gatewayClassName: istio"));
-        assertTrue(gw.contains("apiVersion: gateway.networking.k8s.io/v1"));
-        assertTrue(gw.contains("kind: Gateway"));
+        Map<String, Object> gw = parseGateway(files.get("gateway.yaml"));
+        assertEquals("gateway.networking.k8s.io/v1", gw.get("apiVersion"));
+        assertEquals("Gateway", gw.get("kind"));
+        assertEquals("istio", gatewaySpec(gw).get("gatewayClassName"));
     }
 
     // ── HTTPRoute YAML content ────────────────────────────────────────────────
@@ -140,7 +148,7 @@ class ConversionServiceTest {
 
         Map<String, String> files = service.convert(svc, "ns");
         String httproute = files.get("httproute.yaml");
-        assertTrue(httproute.contains("type: PathPrefix"), "brace patterns must use PathPrefix");
+        assertTrue(httproute.contains("PathPrefix"), "brace patterns must use PathPrefix");
         assertTrue(httproute.contains("value: \"/api\""), "prefix should truncate at '{'");
         assertFalse(httproute.contains("{?}"), "brace wildcards must not appear in HTTPRoute");
         assertFalse(httproute.contains("value: \"/api*\""), "must not emit a literal '*' PathPrefix");
@@ -252,7 +260,7 @@ class ConversionServiceTest {
         opts.corsNative = corsNative;
         String httproute = service.convert(svc, "ns", null, opts).get("httproute.yaml");
 
-        assertTrue(httproute.contains("method: OPTIONS"),
+        assertTrue(httproute.contains("OPTIONS"),
                 "cors must add OPTIONS preflight on product path(s)");
         assertTrue(httproute.contains("/api/users"));
         assertTrue(httproute.contains("https://app.example.com"));
@@ -260,7 +268,7 @@ class ConversionServiceTest {
         if (corsNative) {
             assertTrue(httproute.contains("type: CORS"),
                     "corsNative=true must emit Gateway API CORS filter");
-            assertTrue(httproute.contains("\n          cors:"));
+            assertTrue(httproute.contains("\n      cors:"));
             assertTrue(httproute.contains("allowOrigins:"));
             assertTrue(httproute.contains("allowMethods:"));
             assertFalse(httproute.contains("Access-Control-Allow-Origin"),
@@ -269,9 +277,9 @@ class ConversionServiceTest {
             // Default / OCP 4.19 / GAPI 1.2.1 path
             assertFalse(httproute.contains("type: CORS"),
                     "type: CORS requires Gateway API ≥ 1.3; OCP 4.19 ships 1.2.1");
-            assertFalse(httproute.contains("\n          cors:"),
+            assertFalse(httproute.contains("\n      cors:"),
                     "native cors: block must not appear when corsNative=false");
-            assertTrue(httproute.contains("type: ResponseHeaderModifier"));
+            assertTrue(httproute.contains("ResponseHeaderModifier"));
             assertTrue(httproute.contains("Access-Control-Allow-Origin"));
             assertTrue(httproute.contains("Access-Control-Allow-Methods"));
             assertTrue(httproute.contains("GET, POST") || httproute.contains("GET,POST"));
@@ -294,7 +302,7 @@ class ConversionServiceTest {
         String httproute = service.convert(svc, "ns").get("httproute.yaml");
         assertFalse(httproute.contains("type: CORS"),
                 "ConversionOptions.corsNative defaults false — never emit type: CORS");
-        assertTrue(httproute.contains("type: ResponseHeaderModifier"));
+        assertTrue(httproute.contains("ResponseHeaderModifier"));
     }
 
     @Test
@@ -338,16 +346,18 @@ class ConversionServiceTest {
         opts.corsNative = false;
         String httproute = service.convert(svc, "ns", null, opts).get("httproute.yaml");
 
-        String originItem = "              - name: Access-Control-Allow-Origin";
-        String credentialsItem = "              - name: Access-Control-Allow-Credentials";
-        String credentialsValue = "                value: \"true\"";
+        // Fabric8 serializes HTTPRouteFilter fields alphabetically; header set items are at 8-space
+        // indent with double-quoted name values.
+        String originItem = "        - name: \"Access-Control-Allow-Origin\"";
+        String credentialsItem = "        - name: \"Access-Control-Allow-Credentials\"";
+        String credentialsValue = "          value: \"true\"";
         assertTrue(httproute.contains(originItem),
-                "Allow-Origin sibling must use 14-space list-item indent");
+                "Allow-Origin sibling must use 8-space list-item indent");
         assertTrue(httproute.contains(credentialsItem),
-                "Allow-Credentials must align at 14 spaces like sibling Access-Control-* headers");
+                "Allow-Credentials must align at 8 spaces like sibling Access-Control-* headers");
         assertTrue(httproute.contains(credentialsItem + "\n" + credentialsValue),
-                "Allow-Credentials value must use 16-space indent matching sibling headers");
-        assertFalse(httproute.contains("                  - name: Access-Control-Allow-Credentials"),
+                "Allow-Credentials value must use 10-space indent matching sibling headers");
+        assertFalse(httproute.contains("              - name: Access-Control-Allow-Credentials"),
                 "must not over-indent Allow-Credentials relative to siblings");
     }
 
@@ -367,9 +377,9 @@ class ConversionServiceTest {
         String httproute = service.convert(svc, "ns", null, opts).get("httproute.yaml");
 
         assertTrue(httproute.contains(
-                        "              - name: Access-Control-Allow-Credentials\n"
-                                + "                value: \"true\"\n"
-                                + "              - name: Access-Control-Max-Age"),
+                        "        - name: \"Access-Control-Allow-Credentials\"\n"
+                                + "          value: \"true\"\n"
+                                + "        - name: \"Access-Control-Max-Age\""),
                 "credentials block must sit between siblings at the same indent as Max-Age");
     }
 
@@ -389,9 +399,9 @@ class ConversionServiceTest {
         String httproute = service.convert(svc, "ns", null, opts).get("httproute.yaml");
 
         assertTrue(httproute.contains("type: CORS"));
-        assertTrue(httproute.contains("allowOrigins:\n              - \"*\""),
+        assertTrue(httproute.contains("allowOrigins:\n        - \"*\""),
                 "native CORS wildcard origin must be double-quoted for valid YAML");
-        assertFalse(httproute.contains("allowOrigins:\n              - *\n"),
+        assertFalse(httproute.contains("allowOrigins:\n        - *\n"),
                 "unquoted - * is invalid YAML (alias indicator)");
         assertTrue(httproute.contains("- \"Authorization\""));
         assertTrue(httproute.contains("- \"Content-Type\""));
@@ -405,6 +415,13 @@ class ConversionServiceTest {
         assertEquals("\"a\\\"b\"", ConversionService.yamlDoubleQuoted("a\"b"));
         assertEquals("\"a\\\\b\"", ConversionService.yamlDoubleQuoted("a\\b"));
         assertEquals("\"\"", ConversionService.yamlDoubleQuoted(null));
+    }
+
+    @Test
+    void normalizeYamlLineEndings_crlfToLf() {
+        assertEquals("a\nb\n", ConversionService.normalizeYamlLineEndings("a\r\nb\r\n"));
+        assertEquals("a\nb", ConversionService.normalizeYamlLineEndings("a\nb"));
+        assertNull(ConversionService.normalizeYamlLineEndings(null));
     }
 
     @Test
@@ -425,6 +442,29 @@ class ConversionServiceTest {
         assertTrue(httproute.contains("allowCredentials: true"));
         assertTrue(httproute.contains("maxAge: 86400"));
         assertFalse(httproute.contains("Access-Control-Allow-Credentials"));
+    }
+
+    @Test
+    void convert_externalBackend_corsNative_singleFiltersKeyPerRule() {
+        ApiService svc = basicService("RHCL Seed CORS", "rhcl_seed_cors");
+        svc.authentication = auth("api_key");
+        svc.backends = List.of(backend("upstream", "rhcl_seed_upstream", "https://httpbin.org:443", "/"));
+        svc.mappingRules = List.of(mappingRule("GET", "/"));
+        svc.policies = List.of(corsPolicy(
+                List.of("*"),
+                List.of("GET", "POST", "OPTIONS"),
+                List.of("Authorization", "Content-Type"),
+                true,
+                600));
+
+        ConversionOptions opts = new ConversionOptions();
+        opts.corsNative = true;
+        String httproute = service.convert(svc, "fmeneses-rhcl-test", null, opts).get("httproute.yaml");
+
+        assertTrue(httproute.contains("URLRewrite") || httproute.contains("urlRewrite"), httproute);
+        assertTrue(httproute.contains("type: CORS"), httproute);
+        assertTrue(httproute.contains("httpbin.org"), httproute);
+        assertFiltersKeyOncePerRule(httproute);
     }
 
     @Test
@@ -477,7 +517,7 @@ class ConversionServiceTest {
         String httproute = service.convert(svc, "ns", null, opts).get("httproute.yaml");
         assertFalse(httproute.contains("type: CORS"));
         assertFalse(httproute.contains("Access-Control-Allow-Origin"));
-        assertFalse(httproute.contains("method: OPTIONS"),
+        assertFalse(httproute.contains("OPTIONS"),
                 "without cors, no CORS-only OPTIONS match should be added");
         assertTrue(httproute.contains("ResponseHeaderModifier"));
     }
@@ -610,8 +650,8 @@ class ConversionServiceTest {
     @ValueSource(strings = {"", "  ", "http://my-service:8080",
             "http://svc.namespace.svc.cluster.local", "my-service"})
     void detectBackendType_internal(String url) {
-        ConversionService.BackendType type = service.detectBackendType(url.isBlank() ? null : url);
-        assertEquals(ConversionService.BackendType.INTERNAL, type);
+        BackendType type = service.detectBackendType(url.isBlank() ? null : url);
+        assertEquals(BackendType.INTERNAL, type);
     }
 
     @ParameterizedTest
@@ -622,13 +662,54 @@ class ConversionServiceTest {
         "http://svc.cluster.local, EXTERNAL"
     })
     void detectBackendType_external(String url, String expected) {
-        ConversionService.BackendType type = service.detectBackendType(url);
-        assertEquals(ConversionService.BackendType.valueOf(expected), type);
+        BackendType type = service.detectBackendType(url);
+        assertEquals(BackendType.valueOf(expected), type);
     }
 
     @Test
     void detectBackendType_null_isInternal() {
-        assertEquals(ConversionService.BackendType.INTERNAL, service.detectBackendType(null));
+        assertEquals(BackendType.INTERNAL, service.detectBackendType(null));
+    }
+
+    // ── README notes collector (#170) ─────────────────────────────────────────
+
+    @Test
+    void readmeNotes_skipsNullAndBlank_andAllIsImmutableCopy() {
+        ReadmeNotes notes = new ReadmeNotes();
+        notes.add(null);
+        notes.add("");
+        notes.add("   ");
+        notes.add("## A\n");
+        notes.add("## B\n");
+
+        List<String> all = notes.all();
+        assertEquals(List.of("## A\n", "## B\n"), all);
+        assertThrows(UnsupportedOperationException.class, () -> all.add("## C\n"));
+
+        notes.add("## C\n");
+        assertEquals(List.of("## A\n", "## B\n"), all,
+                "all() must be a snapshot copy, not a live view");
+        assertEquals(List.of("## A\n", "## B\n", "## C\n"), notes.all());
+    }
+
+    @Test
+    void generateReadme_acceptsSingleReadmeNotesCollector_notPerPolicyNoteStrings() {
+        Method build = Arrays.stream(ReadmeSupport.class.getDeclaredMethods())
+                .filter(m -> "build".equals(m.getName()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("ReadmeSupport.build not found"));
+        assertTrue(Modifier.isPublic(build.getModifiers()));
+
+        Class<?>[] params = build.getParameterTypes();
+        long readmeNotesParams = Arrays.stream(params)
+                .filter(p -> p == ReadmeNotes.class)
+                .count();
+        assertEquals(1, readmeNotesParams,
+                "ReadmeSupport.build must take exactly one ReadmeNotes collector");
+
+        long stringParams = Arrays.stream(params).filter(p -> p == String.class).count();
+        assertEquals(0, stringParams,
+                "ReadmeSupport.build must not take positional String note args (#170)");
     }
 
     // ── README content ────────────────────────────────────────────────────────
@@ -663,8 +744,8 @@ class ConversionServiceTest {
         svc.systemName = "my_api_service";
         svc.authentication = auth("jwt");
         Map<String, String> files = service.convert(svc, "ns");
-        String gw = files.get("gateway.yaml");
-        assertTrue(gw.contains("my-api-service"));
+        Map<String, Object> gw = parseGateway(files.get("gateway.yaml"));
+        assertTrue(gatewayMetadata(gw).get("name").toString().contains("my-api-service"));
     }
 
     @Test
@@ -713,6 +794,27 @@ class ConversionServiceTest {
                 "workload loggingTarget must not use GATEWAY-only selector");
     }
 
+    @Test
+    void convert_stringOverload_loggingAndAnonymousTargets() {
+        ApiService svc = basicService("Overload API", "overload-api");
+        svc.authentication = auth("none");
+        Map<String, String> files = service.convert(svc, "ns", null, "gateway", "workload");
+        assertNotNull(files.get("gateway.yaml"));
+        assertNotNull(files.get("policy.yaml"));
+    }
+
+    @Test
+    void convert_includeMigratedFromLabel_false_stripsLabelFromYaml() {
+        ApiService svc = basicService("Label API", "label-api");
+        svc.authentication = auth("jwt");
+
+        Map<String, String> withLabel = service.convert(svc, "ns", null, null, null, true);
+        Map<String, String> stripped = service.convert(svc, "ns", null, null, null, false);
+
+        assertEquals("3scale", gatewayLabel(withLabel.get("gateway.yaml"), "migrated-from"));
+        assertFalse(gatewayLabels(stripped.get("gateway.yaml")).containsKey("migrated-from"));
+    }
+
     // ── ip_check → AuthorizationPolicy / AuthPolicy OPA (PR2) ─────────────────
 
     @Test
@@ -728,7 +830,7 @@ class ConversionServiceTest {
         assertTrue(files.containsKey("authorizationpolicy.yaml"),
                 "authorizationPolicy mode must emit authorizationpolicy.yaml");
         String authz = files.get("authorizationpolicy.yaml");
-        assertTrue(authz.contains("kind: AuthorizationPolicy"));
+        assertTrue(authz.contains("AuthorizationPolicy"));
         assertTrue(authz.contains("203.0.113.10") || authz.contains("203.0.113.10/32"));
         assertTrue(authz.contains("198.51.100.0/24"));
         assertFalse(authz.toLowerCase().contains("opa"),
@@ -1071,8 +1173,8 @@ class ConversionServiceTest {
         String rlp = files.get("ratelimitpolicy.yaml");
         String readme = files.get("README.md");
         assertNotNull(rlp);
-        assertTrue(rlp.contains("# WARNING:") && rlp.toLowerCase().contains("connection"),
-                "connection_limiters→rate approximation must warn in RateLimitPolicy YAML");
+        // WARNING comments are no longer emitted in YAML (design decision #5 — Jackson cannot serialize comments)
+        // Warnings for connection_limiters remain in README via ReadmeSupport
         assertTrue(readme != null && readme.contains("WARNING")
                         && readme.toLowerCase().contains("connection"),
                 "connection_limiters approximation must warn in README");
@@ -1090,8 +1192,8 @@ class ConversionServiceTest {
         String rlp = files.get("ratelimitpolicy.yaml");
         String readme = files.get("README.md");
         assertNotNull(rlp);
-        assertTrue(rlp.contains("# WARNING:") && rlp.toLowerCase().contains("leaky"),
-                "leaky_bucket→fixed window approximation must warn in RateLimitPolicy YAML");
+        // WARNING comments are no longer emitted in YAML (design decision #5 — Jackson cannot serialize comments)
+        // Warnings for leaky_bucket remain in README via ReadmeSupport
         assertTrue(readme != null && readme.contains("WARNING")
                         && readme.toLowerCase().contains("leaky"),
                 "leaky_bucket approximation must warn in README");
@@ -1116,9 +1218,8 @@ class ConversionServiceTest {
         String readme = files.get("README.md");
         assertNotNull(rlp);
         assertTrue(rlp.contains("90"));
-        assertTrue(rlp.contains("# WARNING:")
-                        && (rlp.toLowerCase().contains("plan") || rlp.toLowerCase().contains("ceiling")),
-                "plan ceiling = max across all plans must warn in RateLimitPolicy YAML");
+        // WARNING comments are no longer emitted in YAML (design decision #5 — Jackson cannot serialize comments)
+        // Warnings for plan-ceiling remain in README via ReadmeSupport
         assertTrue(readme != null && readme.contains("WARNING")
                         && (readme.toLowerCase().contains("plan") || readme.toLowerCase().contains("ceiling")),
                 "plan-ceiling max-all-plans note must appear in README");
@@ -1421,6 +1522,196 @@ class ConversionServiceTest {
         assertTrue(policy.contains("jwt-claim-check"));
         assertFalse(policy.contains("ip-check") && policy.contains("opa"),
                 "authorizationPolicy mode must not put OPA ip-check in AuthPolicy");
+    }
+
+    // ── maintenance_mode → EnvoyFilter local reply (#152) ────────────────────
+
+    @Test
+    void convert_maintenanceMode_enabled_emitsEnvoyFilterWithConfiguredValues() {
+        ApiService svc = basicService("Maint API", "maint-api");
+        svc.policies = List.of(maintenanceModePolicy(Map.of(
+                "enabled", true,
+                "status", 503,
+                "message", "Under maintenance",
+                "message_content_type", "text/plain")));
+
+        Map<String, String> files = service.convert(svc, "ns");
+        assertTrue(files.containsKey("envoyfilter-maintenance.yaml"),
+                "Must emit envoyfilter-maintenance.yaml when config enabled");
+        String ef = files.get("envoyfilter-maintenance.yaml");
+        assertTrue(ef.contains("503") && ef.contains("Under maintenance") && ef.contains("text/plain"),
+                "EnvoyFilter must encode status/body/content-type");
+        assertTrue(ef.contains("3scale-migration/source") && ef.contains("maintenance_mode"));
+        assertTrue(files.containsKey("httproute.yaml"),
+                "HTTPRoute must still be present when maintenance is active");
+    }
+
+    @Test
+    void convert_maintenanceMode_disabled_omitsEnvoyFilter() {
+        ApiService svc = basicService("Maint API", "maint-api");
+        svc.policies = List.of(maintenanceModePolicy(Map.of(
+                "enabled", false,
+                "status", 503,
+                "message", "Under maintenance")));
+
+        Map<String, String> files = service.convert(svc, "ns");
+        assertFalse(files.containsKey("envoyfilter-maintenance.yaml"),
+                "Must not emit maintenance EnvoyFilter when config enabled=false");
+        assertTrue(files.containsKey("httproute.yaml"));
+    }
+
+    @Test
+    void convert_maintenanceMode_absent_omitsEnvoyFilter() {
+        ApiService svc = basicService("Plain API", "plain-api");
+
+        Map<String, String> files = service.convert(svc, "ns");
+        assertFalse(files.containsKey("envoyfilter-maintenance.yaml"));
+    }
+
+    // ── upstream → HTTPRoute override / path-scoped (#151) ───────────────────
+
+    @Test
+    void convert_upstream_globalOverride_usesOverrideBackendsAndHostRewrite() {
+        ApiService svc = basicService("Up API", "up-api");
+        svc.backends = List.of(backend("primary", "primary", "http://api.example.com:8080", "/"));
+        svc.mappingRules = List.of(mappingRule("GET", "/users"));
+        svc.policies = List.of(upstreamPolicy(Map.of(
+                "rules", List.of(Map.of("regex", ".*", "url", "https://override.example.com")))));
+
+        Map<String, String> files = service.convert(svc, "ns");
+        String httproute = files.get("httproute.yaml");
+        assertTrue(httproute.contains("hostname: \"override.example.com\""),
+                "Global external override must Host-rewrite: " + httproute);
+        assertTrue(httproute.contains("port: 443") || httproute.contains("override.example.com"),
+                "Override backendRefs must reflect override URL");
+        assertFalse(files.containsKey("serviceentry.yaml")
+                        && files.get("serviceentry.yaml").contains("override.example.com"),
+                "Must not synthesize ServiceEntry solely for upstream override");
+        String readme = files.get("README.md");
+        assertTrue(readme.contains("ServiceEntry") || readme.contains("Upstream"),
+                "README must document external override / SE gap");
+    }
+
+    @Test
+    void convert_upstream_pathScoped_prependsRulesBeforeMapping() {
+        ApiService svc = basicService("Up API", "up-api");
+        svc.backends = List.of(backend("primary", "primary", "http://api.example.com:8080", "/"));
+        svc.mappingRules = List.of(mappingRule("GET", "/fallback"));
+        svc.policies = List.of(upstreamPolicy(Map.of(
+                "rules", List.of(
+                        Map.of("regex", "^/v1", "url", "https://v1.example.com"),
+                        Map.of("regex", "^/v2/.*", "url", "https://v2.example.com")))));
+
+        String httproute = service.convert(svc, "ns").get("httproute.yaml");
+        int v1 = httproute.indexOf("v1.example.com");
+        int fallback = httproute.indexOf("value: \"/fallback\"");
+        assertTrue(v1 >= 0 && fallback >= 0 && v1 < fallback,
+                "Path-scoped upstream rules must precede mapping rules: " + httproute);
+    }
+
+    @Test
+    void convert_upstream_mixedRegex_emitsConvertibleAndWarnsInReadme() {
+        ApiService svc = basicService("Up API", "up-api");
+        svc.backends = List.of(backend("primary", "primary", "http://api.example.com:8080", "/"));
+        svc.mappingRules = List.of(mappingRule("GET", "/fallback"));
+        svc.policies = List.of(upstreamPolicy(Map.of(
+                "rules", List.of(
+                        Map.of("regex", "^/ok", "url", "https://ok.example.com"),
+                        Map.of("regex", "^/api(?=!)", "url", "https://skip.example.com")))));
+
+        Map<String, String> files = service.convert(svc, "ns");
+        String httproute = files.get("httproute.yaml");
+        assertTrue(httproute.contains("value: \"/ok\"") || httproute.contains("ok.example.com"));
+        assertFalse(httproute.contains("skip.example.com"));
+        assertTrue(files.get("README.md").contains("WARNING: Upstream conversion gaps")
+                        || files.get("README.md").contains("skipped"),
+                "README must warn about skipped regex");
+    }
+
+    // ── routing → HTTPRoute conditional matches (#150) ───────────────────────
+
+    @Test
+    void convert_routing_pathOverride_precedesMappingFallthrough() {
+        ApiService svc = basicService("Route API", "route-api");
+        svc.backends = List.of(backend("primary", "primary", "http://api.example.com:8080", "/"));
+        svc.mappingRules = List.of(mappingRule("GET", "/special"));
+        svc.policies = List.of(routingPolicy(List.of(Map.of(
+                "url", "https://routing.example.com",
+                "condition", Map.of(
+                        "combine_op", "and",
+                        "operations", List.of(Map.of(
+                                "match", "path",
+                                "op", "==",
+                                "value", "/special")))))));
+
+        String httproute = service.convert(svc, "ns").get("httproute.yaml");
+        int routingHost = httproute.indexOf("routing.example.com");
+        int mappingPath = httproute.indexOf("\"GET\"");
+        assertTrue(routingHost >= 0 && mappingPath >= 0 && routingHost < mappingPath,
+                "Routing conditional rule must precede mapping fallthrough: " + httproute);
+        assertTrue(countOccurrences(httproute, "value: \"/special\"") >= 2
+                        || (httproute.contains("routing.example.com")
+                        && httproute.contains("\"GET\"")),
+                "Overlap must keep mapping fallthrough after routing: " + httproute);
+    }
+
+    @Test
+    void convert_routing_corsOn_registersRoutingOnlyPathForOptions() {
+        ApiService svc = basicService("Route API", "route-api");
+        svc.backends = List.of(backend("primary", "primary", "http://api.example.com:8080", "/"));
+        svc.mappingRules = List.of(mappingRule("GET", "/mapped"));
+        svc.policies = List.of(
+                corsPolicy(
+                        List.of("https://app.example.com"),
+                        List.of("GET", "OPTIONS"),
+                        List.of("Content-Type"),
+                        false,
+                        600),
+                routingPolicy(List.of(Map.of(
+                        "url", "https://routing.example.com",
+                        "condition", Map.of(
+                                "combine_op", "and",
+                                "operations", List.of(Map.of(
+                                        "match", "path",
+                                        "op", "==",
+                                        "value", "/special")))))));
+        ConversionOptions opts = new ConversionOptions();
+        opts.corsNative = false;
+
+        String httproute = service.convert(svc, "ns", null, opts).get("httproute.yaml");
+        assertTrue(httproute.contains("value: \"/special\""), httproute);
+        assertTrue(httproute.contains("OPTIONS"),
+                "CORS OPTIONS must include routing-only path: " + httproute);
+        assertTrue(httproute.contains("/special") && httproute.contains("OPTIONS"),
+                "OPTIONS rule for /special must be present: " + httproute);
+    }
+
+    @Test
+    void convert_routing_unmatchedExternalOverride_readmeOnlyNoServiceEntryHost() {
+        ApiService svc = basicService("Route API", "route-api");
+        svc.backends = List.of(backend("primary", "primary", "http://api.example.com:8080", "/"));
+        svc.mappingRules = List.of(mappingRule("GET", "/fallback"));
+        svc.policies = List.of(routingPolicy(List.of(Map.of(
+                "url", "https://routing-only.example.com",
+                "condition", Map.of(
+                        "combine_op", "and",
+                        "operations", List.of(Map.of(
+                                "match", "header",
+                                "header_name", "X-Route",
+                                "op", "==",
+                                "value", "yes")))))));
+
+        Map<String, String> files = service.convert(svc, "ns");
+        assertTrue(files.get("httproute.yaml").contains("routing-only.example.com")
+                        || files.get("httproute.yaml").contains("name: X-Route"),
+                files.get("httproute.yaml"));
+        assertFalse(files.containsKey("serviceentry.yaml")
+                        && files.get("serviceentry.yaml").contains("routing-only.example.com"),
+                "Must not synthesize ServiceEntry solely for routing override");
+        String readme = files.get("README.md");
+        assertTrue(readme.contains("WARNING: Routing conversion gaps")
+                        || readme.contains("ServiceEntry"),
+                "README must document routing external override / SE gap");
     }
 
     // ── content_limits → EnvoyFilter request + response honesty (#22 PR-A) ────
@@ -1739,7 +2030,7 @@ class ConversionServiceTest {
         assertFalse(route.contains("solo-only-backend"),
                 "Must not include systemName in single-backend ref name");
         String se = files.get("serviceentry.yaml");
-        assertTrue(se.contains("name: solo-external"));
+        assertTrue(se.contains("solo-external"));
         assertFalse(se.contains("solo-only-external"));
     }
 
@@ -1823,7 +2114,7 @@ class ConversionServiceTest {
         assertTrue(route.contains("collide-orders-api-backend-2")
                         || se.contains("collide-orders-api-external-2"),
                 "Colliding kebab names must be disambiguated: route=" + route + " se=" + se);
-        long seNames = se.lines().filter(l -> l.contains("name: collide-orders-api-external")).count();
+        long seNames = se.lines().filter(l -> l.contains("collide-orders-api-external")).count();
         assertTrue(seNames >= 2, "Two distinct SE names expected: " + se);
     }
 
@@ -1860,10 +2151,11 @@ class ConversionServiceTest {
         svc.backends = List.of(
                 backend("A", "a", "https://a.example.com", "/a"),
                 backend("B", "b", "https://b.example.com", "/b"));
-        List<ConversionService.ResolvedBackend> resolved =
+        List<ResolvedBackend> resolved =
                 service.resolveBackends(svc, "fallback", null, false);
-        List<ConversionService.ResolvedBackend> selected =
-                service.selectBackendsForPath(resolved, "/unrelated");
+        List<ResolvedBackend> selected =
+                com.redhat.migrationtoolkit.rhcl.service.conversion.HttpRouteSupport
+                        .selectBackendsForPath(resolved, "/unrelated");
         assertEquals(2, selected.size());
     }
 
@@ -1879,6 +2171,27 @@ class ConversionServiceTest {
         assertFalse(files.containsKey("tlspolicy.yaml"));
         assertFalse(files.values().stream().anyMatch(y -> y.contains("kind: TLSPolicy")));
         assertFalse(files.values().stream().anyMatch(y -> y.contains("kind: Certificate")));
+    }
+
+    @Test
+    void convert_tlsPolicyOn_withoutDns_httprouteUsesHttpsSectionWithoutHostnames() {
+        ApiService svc = basicService("my-api", "my-api");
+        svc.authentication = auth("jwt");
+        ConversionOptions opts = new ConversionOptions();
+        opts.includeTlsPolicy = true;
+        opts.tlsIssuerKind = "ClusterIssuer";
+        opts.tlsIssuerName = "letsencrypt-prod";
+        Map<String, String> files = service.convert(svc, "ns", null, opts);
+
+        String httproute = files.get("httproute.yaml");
+        assertTrue(httproute.contains("sectionName: \"https\"") || httproute.contains("sectionName: https"),
+                () -> "TLSPolicy alone attaches HTTPRoute to HTTPS listener:\n" + httproute);
+        assertFalse(httproute.contains("hostnames:"),
+                "hostnames require DNSPolicy; TLS-only path must not invent hostnames");
+        assertTrue(files.containsKey("tlspolicy.yaml"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> httpsTls = (Map<String, Object>) gatewayListeners(files.get("gateway.yaml")).get(1).get("tls");
+        assertNotNull(httpsTls, "TLSPolicy on must emit Gateway certificateRefs");
     }
 
     @Test
@@ -1905,7 +2218,10 @@ class ConversionServiceTest {
         assertFalse(files.values().stream().anyMatch(y -> y.contains("kind: Certificate")));
 
         String gw = files.get("gateway.yaml");
-        assertTrue(gw.contains("name: my-api-tls"),
+        Map<String, Object> httpsTls = (Map<String, Object>) gatewayListeners(gw).get(1).get("tls");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> certRefs = (List<Map<String, Object>>) httpsTls.get("certificateRefs");
+        assertEquals("my-api-tls", certRefs.get(0).get("name"),
                 "Gateway https listener must keep certificateRefs Secret {name}-tls");
     }
 
@@ -1951,10 +2267,9 @@ class ConversionServiceTest {
         Map<String, String> files = service.convert(svc, "ns", null, opts);
 
         String gw = files.get("gateway.yaml");
-        assertTrue(gw.contains("hostname: my-api.apps.cluster.example.com"));
-        // Both http and https listeners must carry hostname
-        int hostnameCount = gw.split("hostname: my-api.apps.cluster.example.com", -1).length - 1;
-        assertEquals(2, hostnameCount, "hostname must appear on both http and https listeners");
+        List<Map<String, Object>> listeners = gatewayListeners(gw);
+        assertEquals("my-api.apps.cluster.example.com", listeners.get(0).get("hostname"));
+        assertEquals("my-api.apps.cluster.example.com", listeners.get(1).get("hostname"));
 
         assertTrue(files.containsKey("dnspolicy.yaml"));
         String dns = files.get("dnspolicy.yaml");
@@ -1967,6 +2282,17 @@ class ConversionServiceTest {
         assertFalse(dns.toLowerCase().contains("accesskey"));
         assertFalse(dns.toLowerCase().contains("secretkey"));
         assertFalse(dns.contains("AWS_ACCESS"));
+
+        String httproute = files.get("httproute.yaml");
+        assertTrue(httproute.contains("sectionName: \"https\"") || httproute.contains("sectionName: https"),
+                () -> "HTTPRoute must attach to HTTPS listener when DNSPolicy sets a public hostname:\n" + httproute);
+        assertTrue(httproute.contains("hostnames:"));
+        assertTrue(httproute.contains("my-api.apps.cluster.example.com"));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> httpsTls = (Map<String, Object>) gatewayListeners(gw).get(1).get("tls");
+        assertNull(httpsTls,
+                "HTTPS listener must omit certificateRefs until TLSPolicy is enabled (platform TLS)");
     }
 
     @Test
@@ -2121,6 +2447,41 @@ class ConversionServiceTest {
         return p;
     }
 
+    private Policy maintenanceModePolicy(Map<String, Object> configuration) {
+        Policy p = new Policy();
+        p.name = "maintenance_mode";
+        p.enabled = true;
+        p.configuration = new HashMap<>(configuration);
+        return p;
+    }
+
+    private Policy upstreamPolicy(Map<String, Object> configuration) {
+        Policy p = new Policy();
+        p.name = "upstream";
+        p.enabled = true;
+        p.configuration = new HashMap<>(configuration);
+        return p;
+    }
+
+    private Policy routingPolicy(List<Map<String, Object>> rules) {
+        Policy p = new Policy();
+        p.name = "routing";
+        p.enabled = true;
+        p.configuration = new HashMap<>();
+        p.configuration.put("rules", rules);
+        return p;
+    }
+
+    private static int countOccurrences(String haystack, String needle) {
+        int count = 0;
+        int idx = 0;
+        while ((idx = haystack.indexOf(needle, idx)) >= 0) {
+            count++;
+            idx += needle.length();
+        }
+        return count;
+    }
+
     private Policy retryPolicy(int retries, String retryOn, String perTryTimeout) {
         Policy p = new Policy();
         p.name = "retry";
@@ -2255,5 +2616,45 @@ class ConversionServiceTest {
         cfg.put("rules", List.of(rule));
         p.configuration = cfg;
         return p;
+    }
+
+    private static Map<String, Object> parseGateway(String yaml) {
+        return YamlAssertions.parse(yaml);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> gatewayMetadata(Map<String, Object> gateway) {
+        return (Map<String, Object>) gateway.get("metadata");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> gatewaySpec(Map<String, Object> gateway) {
+        return (Map<String, Object>) gateway.get("spec");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> gatewayLabels(String yaml) {
+        Object labels = gatewayMetadata(parseGateway(yaml)).get("labels");
+        return labels instanceof Map<?, ?> labelMap ? (Map<String, Object>) labelMap : Map.of();
+    }
+
+    private static String gatewayLabel(String yaml, String key) {
+        return String.valueOf(gatewayLabels(yaml).get(key));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> gatewayListeners(String yaml) {
+        return (List<Map<String, Object>>) gatewaySpec(parseGateway(yaml)).get("listeners");
+    }
+
+    /** Each HTTPRoute rule must expose exactly one {@code filters:} mapping key (#332). */
+    private static void assertFiltersKeyOncePerRule(String httprouteYaml) {
+        String[] ruleBlocks = httprouteYaml.split("(?m)^  - backendRefs:");
+        assertTrue(ruleBlocks.length > 1, "expected rules with backendRefs");
+        for (int i = 1; i < ruleBlocks.length; i++) {
+            int filtersKeys = ruleBlocks[i].split("(?m)^    filters:", -1).length - 1;
+            assertEquals(1, filtersKeys,
+                    "rule must have exactly one filters: key, got " + filtersKeys + " in:\n" + ruleBlocks[i]);
+        }
     }
 }

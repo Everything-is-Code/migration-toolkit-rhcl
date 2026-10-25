@@ -5,9 +5,20 @@ import com.tngtech.archunit.junit.AnalyzeClasses;
 import com.tngtech.archunit.junit.ArchTest;
 import com.tngtech.archunit.lang.ArchRule;
 
+import com.tngtech.archunit.core.domain.JavaClass;
+import com.tngtech.archunit.base.DescribedPredicate;
+import com.tngtech.archunit.lang.ArchCondition;
+import com.tngtech.archunit.lang.ConditionEvents;
+import com.tngtech.archunit.lang.SimpleConditionEvent;
+
+import java.util.Set;
+
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.library.Architectures.layeredArchitecture;
+
+import com.redhat.migrationtoolkit.rhcl.service.ConversionService;
+import com.tngtech.archunit.core.domain.JavaModifier;
 
 @AnalyzeClasses(
         packages = "com.redhat.migrationtoolkit.rhcl",
@@ -27,12 +38,14 @@ class ArchitectureTest {
             .layer("Entity").definedBy("com.redhat.migrationtoolkit.rhcl.entity..")
             .layer("DTO").definedBy("com.redhat.migrationtoolkit.rhcl.dto..")
             .layer("Util").definedBy("com.redhat.migrationtoolkit.rhcl.util..")
+            .layer("Exception").definedBy("com.redhat.migrationtoolkit.rhcl.exception..")
             .whereLayer("Controller").mayNotBeAccessedByAnyLayer()
             .whereLayer("Service").mayOnlyBeAccessedByLayers("Controller")
             .whereLayer("Client").mayOnlyBeAccessedByLayers("Service")
             .whereLayer("Entity").mayOnlyBeAccessedByLayers("Controller", "Service")
             .whereLayer("DTO").mayOnlyBeAccessedByLayers("Controller", "Service")
             .whereLayer("Util").mayOnlyBeAccessedByLayers("Controller", "Service")
+            .whereLayer("Exception").mayOnlyBeAccessedByLayers("Controller", "Service", "Exception")
             .whereLayer("Model").mayOnlyBeAccessedByLayers("Controller", "Service", "Client", "DTO");
 
     // ── Controller rules ──────────────────────────────────────────────────────
@@ -62,9 +75,14 @@ class ArchitectureTest {
     @ArchTest
     static final ArchRule services_haveApplicationScopedAnnotation = classes()
             .that().resideInAPackage("com.redhat.migrationtoolkit.rhcl.service..")
+            .and().resideOutsideOfPackage("com.redhat.migrationtoolkit.rhcl.service.conversion..")
+            .and().resideOutsideOfPackage("com.redhat.migrationtoolkit.rhcl.service.generator.contributor..")
             .and().areNotInterfaces()
             .and().areNotMemberClasses()
             .and().areNotEnums()
+            .and().doNotHaveModifier(JavaModifier.ABSTRACT)
+            .and().areTopLevelClasses()
+            .and().haveSimpleNameNotEndingWith("Factory")
             .should().beAnnotatedWith(jakarta.enterprise.context.ApplicationScoped.class);
 
     @ArchTest
@@ -130,6 +148,43 @@ class ArchitectureTest {
             .should().dependOnClassesThat()
             .resideInAPackage("com.redhat.migrationtoolkit.rhcl.controller..");
 
+    @ArchTest
+    static final ArchRule conversionPackage_doesNotDependOnControllers = noClasses()
+            .that().resideInAPackage("com.redhat.migrationtoolkit.rhcl.service.conversion..")
+            .should().dependOnClassesThat()
+            .resideInAPackage("com.redhat.migrationtoolkit.rhcl.controller..");
+
+    @ArchTest
+    static final ArchRule generators_mayDependOnConversionAndModel = noClasses()
+            .that().resideInAPackage("com.redhat.migrationtoolkit.rhcl.service.generator..")
+            .should().dependOnClassesThat()
+            .resideInAnyPackage(
+                    "com.redhat.migrationtoolkit.rhcl.controller..",
+                    "com.redhat.migrationtoolkit.rhcl.client..",
+                    "com.redhat.migrationtoolkit.rhcl.entity..");
+
+    @ArchTest
+    static final ArchRule contributors_doNotDependOnConversionService = noClasses()
+            .that().resideInAPackage("com.redhat.migrationtoolkit.rhcl.service.generator.contributor..")
+            .should().dependOnClassesThat().areAssignableTo(ConversionService.class);
+
+    // ── Exception rules ───────────────────────────────────────────────────────
+
+    @ArchTest
+    static final ArchRule exception_doesNotDependOnController = noClasses()
+            .that().resideInAPackage("com.redhat.migrationtoolkit.rhcl.exception..")
+            .should().dependOnClassesThat()
+            .resideInAPackage("com.redhat.migrationtoolkit.rhcl.controller..");
+
+    @ArchTest
+    static final ArchRule controllerAndService_mayDependOnException = classes()
+            .that().resideInAPackage("com.redhat.migrationtoolkit.rhcl.exception..")
+            .should().onlyBeAccessed()
+            .byClassesThat().resideInAnyPackage(
+                    "com.redhat.migrationtoolkit.rhcl.controller..",
+                    "com.redhat.migrationtoolkit.rhcl.service..",
+                    "com.redhat.migrationtoolkit.rhcl.exception..");
+
     // ── General code quality rules ────────────────────────────────────────────
 
     @ArchTest
@@ -141,4 +196,52 @@ class ArchitectureTest {
     static final ArchRule noClassesShouldUseJavaUtilLogging = noClasses()
             .should().dependOnClassesThat()
             .resideInAPackage("java.util.logging..");
+
+    // ── Typed YAML migration scaffold (#262) ───────────────────────────────────
+    //
+    // Epic complete (phases 0–4): generators build YAML via Fabric8 models or Kuadrant
+    // manifest records only. ReadmeSupport is excluded — it emits Markdown, not manifests.
+    // JwtClaimCheckSupport.buildReadmeNotes also emits Markdown (same rationale).
+
+    private static final Set<String> FORMATTED_YAML_GENERATOR_ALLOWLIST = Set.of();
+
+    private static final Set<String> FORMATTED_YAML_CONVERSION_ALLOWLIST = Set.of(
+            "JwtClaimCheckSupport"
+    );
+
+    @ArchTest
+    static final ArchRule generators_yamlMigration_usesShrinkingAllowlist = classes()
+            .that().resideInAPackage("com.redhat.migrationtoolkit.rhcl.service.generator..")
+            .should(onlyUseFormattedYamlWhenAllowlisted(FORMATTED_YAML_GENERATOR_ALLOWLIST));
+
+    @ArchTest
+    static final ArchRule conversion_yamlMigration_usesShrinkingAllowlist = classes()
+            .that().resideInAPackage("com.redhat.migrationtoolkit.rhcl.service.conversion..")
+            .and(notReadmeSupport())
+            .should(onlyUseFormattedYamlWhenAllowlisted(FORMATTED_YAML_CONVERSION_ALLOWLIST));
+
+    private static DescribedPredicate<JavaClass> notReadmeSupport() {
+        return new DescribedPredicate<>("not ReadmeSupport") {
+            @Override
+            public boolean test(JavaClass input) {
+                return !"ReadmeSupport".equals(input.getSimpleName());
+            }
+        };
+    }
+
+    private static ArchCondition<JavaClass> onlyUseFormattedYamlWhenAllowlisted(Set<String> allowlist) {
+        return new ArchCondition<>("use String.formatted() only when listed in the typed-YAML allowlist") {
+            @Override
+            public void check(JavaClass item, ConditionEvents events) {
+                boolean callsFormatted = item.getMethodCallsFromSelf().stream()
+                        .anyMatch(call -> call.getTarget().getOwner().isEquivalentTo(String.class)
+                                && "formatted".equals(call.getName()));
+                if (callsFormatted && !allowlist.contains(item.getSimpleName())) {
+                    String message = item.getFullName()
+                            + " uses String.formatted() but is not in the typed-YAML allowlist";
+                    events.add(SimpleConditionEvent.violated(item, message));
+                }
+            }
+        };
+    }
 }

@@ -10,12 +10,21 @@
   <packaging>jar</packaging>
 
   <properties>
-    <compiler-plugin.version>3.15.0</compiler-plugin.version>
+    <compiler-plugin.version>3.16.0</compiler-plugin.version>
     <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
-    <quarkus.platform.version>3.27.5.1</quarkus.platform.version>
-    <surefire-plugin.version>3.5.6</surefire-plugin.version>
+    <quarkus.platform.version>3.39.4</quarkus.platform.version>
+    <!-- Keep in sync with io.fabric8:kubernetes-client from quarkus-kubernetes-client (mvn dependency:tree). -->
+    <fabric8.version>7.9.0</fabric8.version>
+    <surefire-plugin.version>3.6.0</surefire-plugin.version>
+    <!-- JaCoCo service-root floor (#198).
+         Baseline 2026-08-31 commit 3938ffe: PACKAGE com.redhat.migrationtoolkit.rhcl.service
+         (ROOT only) LINE ~85.9% (1117/1300). Floor = baseline − 2pp → 0.84.
+         Re-calibrate: mvn -Dtest='!PlaywrightE2EIT' verify;
+         read target/jacoco-merged-report/jacoco.csv for that PACKAGE row;
+         set this property to (measured_ratio − 0.02) floored to 2 decimals. -->
+    <jacoco.service.root.line.min>0.84</jacoco.service.root.line.min>
   </properties>
 
   <dependencyManagement>
@@ -72,9 +81,31 @@
       <artifactId>quarkus-kubernetes-client</artifactId>
     </dependency>
     <dependency>
+      <groupId>io.fabric8</groupId>
+      <artifactId>istio-model</artifactId>
+      <version>${fabric8.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>io.fabric8</groupId>
+      <artifactId>kubernetes-model-gatewayapi</artifactId>
+      <version>${fabric8.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>com.fasterxml.jackson.core</groupId>
+      <artifactId>jackson-core</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.fasterxml.jackson.core</groupId>
+      <artifactId>jackson-annotations</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.fasterxml.jackson.dataformat</groupId>
+      <artifactId>jackson-dataformat-yaml</artifactId>
+    </dependency>
+    <dependency>
       <groupId>org.yaml</groupId>
       <artifactId>snakeyaml</artifactId>
-      <version>2.6</version>
+      <version>2.7</version>
     </dependency>
     <dependency>
       <groupId>io.quarkus</groupId>
@@ -116,7 +147,7 @@
     <dependency>
       <groupId>com.microsoft.playwright</groupId>
       <artifactId>playwright</artifactId>
-      <version>1.46.0</version>
+      <version>1.63.0</version>
       <scope>test</scope>
     </dependency>
     <dependency>
@@ -125,15 +156,21 @@
       <version>4.3.0</version>
       <scope>test</scope>
     </dependency>
+    <dependency>
+      <groupId>org.wiremock</groupId>
+      <artifactId>wiremock</artifactId>
+      <version>3.13.2</version>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>
     <plugins>
-      <!-- src/test/e2e を追加テストソースディレクトリとして登録 -->
+      <!-- Register src/test/e2e and src/test/architect as additional test source roots -->
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>build-helper-maven-plugin</artifactId>
-        <version>3.6.1</version>
+        <version>3.6.2</version>
         <executions>
           <execution>
             <id>add-e2e-test-sources</id>
@@ -186,12 +223,11 @@
           </systemPropertyVariables>
           <includes>
             <include>**/*Test.java</include>
-            <include>**/*IT.java</include>
           </includes>
         </configuration>
       </plugin>
 
-      <!-- maven-failsafe: E2E / IT テスト実行 -->
+      <!-- maven-failsafe: E2E / integration tests (*IT.java) -->
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-failsafe-plugin</artifactId>
@@ -209,6 +245,7 @@
           <systemPropertyVariables>
             <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>
             <maven.home>${maven.home}</maven.home>
+            <quarkus.test.arg-line>${argLine}</quarkus.test.arg-line>
           </systemPropertyVariables>
           <includes>
             <include>**/*IT.java</include>
@@ -216,59 +253,63 @@
         </configuration>
       </plugin>
 
-      <!-- JaCoCo: コードカバレッジ計測
-           quarkus-jacoco がアプリクラスをオフライン計測してから @QuarkusTest カバレッジを
-           jacoco-quarkus.exec に記録する。
-           prepare-agent はユニットテスト (非 @QuarkusTest) のカバレッジを
-           jacoco-unit.exec に記録するが、quarkus-jacoco が既に計測した com/example/** は
-           excludes で除外して二重計測エラーを回避する。
-           merge ゴールで両 exec を統合し HTML レポートを生成する。 -->
+      <!-- JaCoCo: Quarkus extension records @QuarkusTest coverage in jacoco-quarkus.exec.
+           Plain JUnit (Surefire) appends into the same file via prepare-agent, excluding
+           QuarkusClassLoader to avoid double instrumentation. See:
+           https://quarkus.io/guides/tests-with-coverage#coverage-for-tests-not-using-quarkustest -->
       <plugin>
         <groupId>org.jacoco</groupId>
         <artifactId>jacoco-maven-plugin</artifactId>
         <version>0.8.15</version>
         <executions>
-          <!-- JaCoCo ランタイム初期化のみ目的 (クラス計測は quarkus-jacoco が担う)
-               includes で存在しないパターンを指定して実際の計測はさせない。
-               これにより quarkus-jacoco の offline probe が unit test 時にも
-               データを記録できるようになり coverage が向上する。 -->
           <execution>
             <id>jacoco-prepare-agent</id>
             <goals><goal>prepare-agent</goal></goals>
             <configuration>
-              <destFile>${project.build.directory}/jacoco-unit.exec</destFile>
-              <includes>
-                <!-- 存在しないパターン: 計測なし・ランタイム初期化のみ -->
-                <include>__jacoco_runtime_init_only__</include>
-              </includes>
+              <destFile>${project.build.directory}/jacoco-quarkus.exec</destFile>
+              <append>true</append>
+              <exclClassLoaders>*QuarkusClassLoader</exclClassLoaders>
             </configuration>
           </execution>
-          <!-- 2つの exec を統合 -->
           <execution>
-            <id>jacoco-merge</id>
-            <phase>verify</phase>
-            <goals><goal>merge</goal></goals>
+            <id>jacoco-prepare-agent-integration</id>
+            <goals><goal>prepare-agent-integration</goal></goals>
             <configuration>
-              <fileSets>
-                <fileSet>
-                  <directory>${project.build.directory}</directory>
-                  <includes>
-                    <include>jacoco-unit.exec</include>
-                    <include>jacoco-quarkus.exec</include>
-                  </includes>
-                </fileSet>
-              </fileSets>
-              <destFile>${project.build.directory}/jacoco-merged.exec</destFile>
+              <destFile>${project.build.directory}/jacoco-quarkus.exec</destFile>
+              <append>true</append>
             </configuration>
           </execution>
-          <!-- 統合済み exec から HTML レポート生成 -->
           <execution>
             <id>jacoco-report</id>
             <phase>verify</phase>
             <goals><goal>report</goal></goals>
             <configuration>
-              <dataFile>${project.build.directory}/jacoco-merged.exec</dataFile>
+              <dataFile>${project.build.directory}/jacoco-quarkus.exec</dataFile>
               <outputDirectory>${project.build.directory}/jacoco-merged-report</outputDirectory>
+            </configuration>
+          </execution>
+          <!-- Package floor for service ROOT only (exact name; no service.* wildcards). -->
+          <execution>
+            <id>jacoco-check</id>
+            <phase>verify</phase>
+            <goals><goal>check</goal></goals>
+            <configuration>
+              <dataFile>${project.build.directory}/jacoco-quarkus.exec</dataFile>
+              <rules>
+                <rule>
+                  <element>PACKAGE</element>
+                  <includes>
+                    <include>com.redhat.migrationtoolkit.rhcl.service</include>
+                  </includes>
+                  <limits>
+                    <limit>
+                      <counter>LINE</counter>
+                      <value>COVEREDRATIO</value>
+                      <minimum>${jacoco.service.root.line.min}</minimum>
+                    </limit>
+                  </limits>
+                </rule>
+              </rules>
             </configuration>
           </execution>
         </executions>
@@ -303,9 +344,93 @@
         </configuration>
       </plugin>
 
+      <!-- dependency:analyze (#200): fail on unused/undeclared compile deps.
+           Quarkus extensions are CDI/runtime-wired; jakarta/MP/Fabric8 APIs come
+           transitively from the Quarkus BOM — each ignore has an explicit reason. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <version>3.11.0</version>
+        <configuration>
+          <failOnWarning>true</failOnWarning>
+          <ignoreNonCompile>true</ignoreNonCompile>
+          <ignoredUnusedDeclaredDependencies>
+            <!-- Quarkus extension: JDBC driver / Agroal wiring not visible to bytecode analyze -->
+            <ignoredUnusedDeclaredDependency>io.quarkus:quarkus-jdbc-postgresql</ignoredUnusedDeclaredDependency>
+            <!-- Quarkus extension: SmallRye Health endpoints via extension descriptor -->
+            <ignoredUnusedDeclaredDependency>io.quarkus:quarkus-smallrye-health</ignoredUnusedDeclaredDependency>
+            <!-- Quarkus extension: CDI/Arc container (runtime) -->
+            <ignoredUnusedDeclaredDependency>io.quarkus:quarkus-arc</ignoredUnusedDeclaredDependency>
+            <!-- Quarkus extension: REST + Jackson provider registration -->
+            <ignoredUnusedDeclaredDependency>io.quarkus:quarkus-rest-jackson</ignoredUnusedDeclaredDependency>
+            <!-- Quarkus extension: OpenAPI generation via SmallRye -->
+            <ignoredUnusedDeclaredDependency>io.quarkus:quarkus-smallrye-openapi</ignoredUnusedDeclaredDependency>
+            <!-- Quarkus extension: Fabric8 client producer / config -->
+            <ignoredUnusedDeclaredDependency>io.quarkus:quarkus-kubernetes-client</ignoredUnusedDeclaredDependency>
+            <!-- Quarkus extension: REST client + Jackson providers -->
+            <ignoredUnusedDeclaredDependency>io.quarkus:quarkus-rest-client-jackson</ignoredUnusedDeclaredDependency>
+            <!-- Quarkus extension: Bean Validation integration -->
+            <ignoredUnusedDeclaredDependency>io.quarkus:quarkus-hibernate-validator</ignoredUnusedDeclaredDependency>
+            <!-- Quarkus extension: Flyway migrations at startup -->
+            <ignoredUnusedDeclaredDependency>io.quarkus:quarkus-flyway</ignoredUnusedDeclaredDependency>
+          </ignoredUnusedDeclaredDependencies>
+          <ignoredUsedUndeclaredDependencies>
+            <!-- Jakarta Persistence API provided by quarkus-hibernate-orm-panache / BOM -->
+            <ignoredUsedUndeclaredDependency>jakarta.persistence:jakarta.persistence-api</ignoredUsedUndeclaredDependency>
+            <!-- Jakarta Annotations provided by Quarkus BOM -->
+            <ignoredUsedUndeclaredDependency>jakarta.annotation:jakarta.annotation-api</ignoredUsedUndeclaredDependency>
+            <!-- JAX-RS API provided by quarkus-rest / BOM -->
+            <ignoredUsedUndeclaredDependency>jakarta.ws.rs:jakarta.ws.rs-api</ignoredUsedUndeclaredDependency>
+            <!-- Jakarta Inject API provided by Quarkus Arc / BOM -->
+            <ignoredUsedUndeclaredDependency>jakarta.inject:jakarta.inject-api</ignoredUsedUndeclaredDependency>
+            <!-- CDI API provided by Quarkus Arc / BOM -->
+            <ignoredUsedUndeclaredDependency>jakarta.enterprise:jakarta.enterprise.cdi-api</ignoredUsedUndeclaredDependency>
+            <!-- JTA API provided by Quarkus Hibernate / BOM -->
+            <ignoredUsedUndeclaredDependency>jakarta.transaction:jakarta.transaction-api</ignoredUsedUndeclaredDependency>
+            <!-- Bean Validation API provided by quarkus-hibernate-validator / BOM -->
+            <ignoredUsedUndeclaredDependency>jakarta.validation:jakarta.validation-api</ignoredUsedUndeclaredDependency>
+            <!-- Jackson databind provided by quarkus-rest-jackson / BOM -->
+            <ignoredUsedUndeclaredDependency>com.fasterxml.jackson.core:jackson-databind</ignoredUsedUndeclaredDependency>
+            <!-- JBoss Logging facade provided by Quarkus BOM -->
+            <ignoredUsedUndeclaredDependency>org.jboss.logging:jboss-logging</ignoredUsedUndeclaredDependency>
+            <!-- MicroProfile Config API provided by Quarkus BOM -->
+            <ignoredUsedUndeclaredDependency>org.eclipse.microprofile.config:microprofile-config-api</ignoredUsedUndeclaredDependency>
+            <!-- MicroProfile OpenAPI API provided by quarkus-smallrye-openapi / BOM -->
+            <ignoredUsedUndeclaredDependency>org.eclipse.microprofile.openapi:microprofile-openapi-api</ignoredUsedUndeclaredDependency>
+            <!-- MicroProfile REST Client API provided by quarkus-rest-client / BOM -->
+            <ignoredUsedUndeclaredDependency>org.eclipse.microprofile.rest.client:microprofile-rest-client-api</ignoredUsedUndeclaredDependency>
+            <!-- Fabric8 model/client APIs provided by quarkus-kubernetes-client -->
+            <ignoredUsedUndeclaredDependency>io.fabric8:kubernetes-client-api</ignoredUsedUndeclaredDependency>
+            <ignoredUsedUndeclaredDependency>io.fabric8:kubernetes-model-core</ignoredUsedUndeclaredDependency>
+            <ignoredUsedUndeclaredDependency>io.fabric8:kubernetes-model-apps</ignoredUsedUndeclaredDependency>
+            <ignoredUsedUndeclaredDependency>io.fabric8:kubernetes-model-apiextensions</ignoredUsedUndeclaredDependency>
+            <ignoredUsedUndeclaredDependency>io.fabric8:kubernetes-model-rbac</ignoredUsedUndeclaredDependency>
+            <!-- RESTEasy Reactive internals pulled by quarkus-rest (bytecode refs) -->
+            <ignoredUsedUndeclaredDependency>io.quarkus.resteasy.reactive:resteasy-reactive</ignoredUsedUndeclaredDependency>
+            <ignoredUsedUndeclaredDependency>io.quarkus.resteasy.reactive:resteasy-reactive-common</ignoredUsedUndeclaredDependency>
+            <!-- Test APIs: ignoreNonCompile skips unused-declared test noise but still
+                 reports used-undeclared from test bytecode; these come via quarkus-junit5 /
+                 quarkus-junit5-mockito / archunit-junit5 / rest-assured. -->
+            <ignoredUsedUndeclaredDependency>io.quarkus:quarkus-junit</ignoredUsedUndeclaredDependency>
+            <ignoredUsedUndeclaredDependency>io.quarkus:quarkus-junit-mockito</ignoredUsedUndeclaredDependency>
+            <ignoredUsedUndeclaredDependency>io.quarkus:quarkus-junit5</ignoredUsedUndeclaredDependency>
+            <ignoredUsedUndeclaredDependency>io.quarkus:quarkus-test-common</ignoredUsedUndeclaredDependency>
+            <ignoredUsedUndeclaredDependency>org.junit.jupiter:junit-jupiter-api</ignoredUsedUndeclaredDependency>
+            <ignoredUsedUndeclaredDependency>org.junit.jupiter:junit-jupiter-params</ignoredUsedUndeclaredDependency>
+            <ignoredUsedUndeclaredDependency>org.mockito:mockito-core</ignoredUsedUndeclaredDependency>
+            <ignoredUsedUndeclaredDependency>org.mockito:mockito-junit-jupiter</ignoredUsedUndeclaredDependency>
+            <ignoredUsedUndeclaredDependency>org.hamcrest:hamcrest</ignoredUsedUndeclaredDependency>
+            <ignoredUsedUndeclaredDependency>com.tngtech.archunit:archunit</ignoredUsedUndeclaredDependency>
+            <ignoredUsedUndeclaredDependency>com.tngtech.archunit:archunit-junit5-api</ignoredUsedUndeclaredDependency>
+          </ignoredUsedUndeclaredDependencies>
+        </configuration>
+      </plugin>
+
       <!-- Maven Clean -->
       <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-clean-plugin</artifactId>
+        <version>3.5.0</version>
         <configuration>
           <failOnError>false</failOnError>
         </configuration>
@@ -315,7 +440,7 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>exec-maven-plugin</artifactId>
-        <version>3.6.3</version>
+        <version>3.6.4</version>
         <executions>
           <execution>
             <id>generate-report</id>

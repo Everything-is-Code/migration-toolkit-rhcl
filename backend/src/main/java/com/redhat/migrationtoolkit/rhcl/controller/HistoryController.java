@@ -20,6 +20,10 @@ import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 import org.jboss.logging.Logger;
 
+import com.redhat.migrationtoolkit.rhcl.exception.ClusterApplyException;
+import com.redhat.migrationtoolkit.rhcl.exception.NotFoundException;
+import com.redhat.migrationtoolkit.rhcl.exception.ValidationException;
+
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -41,12 +45,11 @@ public class HistoryController {
     @Operation(summary = "Get conversion history (lightweight response excluding exportedYaml)")
     public Response getHistory(@QueryParam("page") @DefaultValue("0") int page,
                                @QueryParam("size") @DefaultValue("50") int size) {
-        List<ConversionHistoryEntity> history = ConversionHistoryEntity
-                .find("ORDER BY createdAt DESC")
-                .page(page, size)
-                .list();
+        var query = ConversionHistoryEntity.find("ORDER BY createdAt DESC");
+        long total = query.count();
+        List<ConversionHistoryEntity> history = query.page(page, size).list();
         // Exclude exportedYaml from the list API due to its large size
-        List<Map<String, Object>> result = history.stream().map(h -> {
+        List<Map<String, Object>> items = history.stream().map(h -> {
             Map<String, Object> m = new java.util.LinkedHashMap<>();
             m.put("id",               h.id);
             m.put("source",           h.source);
@@ -63,7 +66,8 @@ public class HistoryController {
             m.put("createdAt",        h.createdAt);
             return m;
         }).collect(java.util.stream.Collectors.toList());
-        return Response.ok(result).build();
+        // Breaking JSON shape (bare array → envelope) for FE WU-2 Pagination.
+        return Response.ok(pageEnvelope(items, total, page, size)).build();
     }
 
     @GET
@@ -72,16 +76,30 @@ public class HistoryController {
     public Response getHistoryById(@PathParam("id") Long id) {
         ConversionHistoryEntity history = ConversionHistoryEntity.findById(id);
         if (history == null) {
-            return Response.status(Response.Status.NOT_FOUND).build();
+            throw new NotFoundException("HISTORY_NOT_FOUND", "History entry " + id + " not found");
         }
         return Response.ok(history).build();
     }
 
     @GET
     @Path("/projects")
-    @Operation(summary = "Get all projects")
-    public Response getProjects() {
-        return Response.ok(ProjectEntity.listAll()).build();
+    @Operation(summary = "Get projects (paginated)")
+    public Response getProjects(@QueryParam("page") @DefaultValue("0") int page,
+                                @QueryParam("size") @DefaultValue("50") int size) {
+        var query = ProjectEntity.findAll();
+        long total = query.count();
+        List<ProjectEntity> items = query.page(page, size).list();
+        return Response.ok(pageEnvelope(items, total, page, size)).build();
+    }
+
+    private static Map<String, Object> pageEnvelope(Object items, long total, int page, int size) {
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("items", items);
+        body.put("total", total);
+        body.put("page", page);
+        body.put("size", size);
+        body.put("hasMore", (long) (page + 1) * size < total);
+        return body;
     }
 
     /** Download history exported YAML as a ZIP file */
@@ -92,7 +110,7 @@ public class HistoryController {
     public Response downloadYaml(@PathParam("id") Long id) {
         ConversionHistoryEntity entity = ConversionHistoryEntity.findById(id);
         if (entity == null) {
-            return Response.status(Response.Status.NOT_FOUND).build();
+            throw new NotFoundException("HISTORY_NOT_FOUND", "History entry " + id + " not found");
         }
 
         try {
@@ -123,7 +141,8 @@ public class HistoryController {
                     .build();
         } catch (Exception e) {
             LOG.warnf("Download failed for id=%d: %s", id, e.getMessage());
-            return Response.serverError().entity(Map.of("error", e.getMessage())).build();
+            throw new ClusterApplyException("HISTORY_DOWNLOAD_FAILED",
+                    "Failed to create download archive");
         }
     }
 
@@ -134,8 +153,7 @@ public class HistoryController {
     @Operation(summary = "Delete history entries by IDs")
     public Response deleteByIds(List<Long> ids) {
         if (ids == null || ids.isEmpty()) {
-            return Response.status(Response.Status.BAD_REQUEST)
-                    .entity(Map.of("error", "No IDs provided")).build();
+            throw new ValidationException("No IDs provided");
         }
         long deleted = ConversionHistoryEntity.delete("id IN ?1", ids);
         LOG.infof("Deleted %d history entries: %s", deleted, ids);

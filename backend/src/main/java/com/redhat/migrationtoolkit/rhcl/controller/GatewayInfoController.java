@@ -14,7 +14,10 @@ import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 import org.jboss.logging.Logger;
 
-import java.net.InetAddress;
+import com.redhat.migrationtoolkit.rhcl.exception.NotFoundException;
+import com.redhat.migrationtoolkit.rhcl.exception.ValidationException;
+import com.redhat.migrationtoolkit.rhcl.util.GatewayDnsResolver;
+
 import java.util.List;
 import java.util.Map;
 
@@ -26,6 +29,9 @@ public class GatewayInfoController {
 
     @Inject
     KubernetesClient client;
+
+    @Inject
+    GatewayDnsResolver dnsResolver;
 
     /**
      * Returns the external access URL (LoadBalancer hostname / IP) of a Gateway.
@@ -42,7 +48,7 @@ public class GatewayInfoController {
             @QueryParam("name") String gatewayName) {
 
         if (namespace == null || namespace.isBlank() || gatewayName == null || gatewayName.isBlank()) {
-            return Response.status(400).entity(Map.of("error", "namespace and name are required")).build();
+            throw new ValidationException("namespace and name are required");
         }
 
         try {
@@ -60,15 +66,12 @@ public class GatewayInfoController {
                     .get();
 
             if (gw == null) {
-                return Response.status(404).entity(Map.of(
-                        "error", "Gateway not found: " + gatewayName,
-                        "ready", false
-                )).build();
+                throw new NotFoundException("GATEWAY_NOT_FOUND", "Gateway not found: " + gatewayName);
             }
 
             String hostname = extractHostname(gw);
             boolean lbReady  = hostname != null && !hostname.isBlank();
-            boolean dnsReady = lbReady && isDnsResolvable(hostname);
+            boolean dnsReady = lbReady && dnsResolver.isResolvable(hostname);
 
             return Response.ok(Map.of(
                     "hostname", hostname != null ? hostname : "",
@@ -78,23 +81,11 @@ public class GatewayInfoController {
                     "dnsReady", dnsReady
             )).build();
 
+        } catch (com.redhat.migrationtoolkit.rhcl.exception.ApiException e) {
+            throw e;
         } catch (Exception e) {
             LOG.warnf("Failed to get Gateway info for %s/%s: %s", namespace, gatewayName, e.getMessage());
-            return Response.status(500).entity(Map.of(
-                    "error", e.getMessage(),
-                    "ready", false
-            )).build();
-        }
-    }
-
-    /** Check whether the ELB hostname is DNS-resolvable. */
-    private boolean isDnsResolvable(String hostname) {
-        try {
-            InetAddress.getByName(hostname);
-            return true;
-        } catch (Exception e) {
-            LOG.debugf("DNS not yet resolvable for hostname %s: %s", hostname, e.getMessage());
-            return false;
+            throw new RuntimeException("Failed to get Gateway info: " + e.getMessage(), e);
         }
     }
 

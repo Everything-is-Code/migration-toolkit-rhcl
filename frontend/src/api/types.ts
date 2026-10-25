@@ -80,6 +80,8 @@ export interface CompatibilityItem {
 
 /** Capability flags from GET /api/cluster/versions. */
 export interface ClusterCapabilities {
+  /** True when the backend probed OpenShift (detected or profile); false on soft-fail default. */
+  clusterReachable: boolean;
   corsNative: boolean;
   kuadrantPresent: boolean;
   ossmPresent: boolean;
@@ -163,6 +165,12 @@ export interface ValidationResult {
   items: ValidationItem[];
 }
 
+/** Validation run keyed to conversionResultsFingerprint at validate time. */
+export interface ValidationSnapshot {
+  fingerprint: string;
+  results: Record<string, ValidationResult>;
+}
+
 export interface FailureDetail {
   fileName: string;
   kind: string;
@@ -185,4 +193,13 @@ export interface ConversionHistory {
   failureDetails?: string; // JSON string of FailureDetail[]
   exportedYaml?: string;
   createdAt: string;
+}
+
+/** Paginated list from GET /api/history (and /api/history/projects). */
+export interface HistoryListPage {
+  items: ConversionHistory[];
+  total: number;
+  page: number;
+  size: number;
+  hasMore: boolean;
 }
