@@ -63,15 +63,20 @@ function parseTestInfo(edits: EditMap): TestInfo {
   const gwNameMatch = gatewayYaml.match(/^  name:\s*(.+)$/m);
   const gatewayName = gwNameMatch ? gwNameMatch[1].trim() : '';
 
-  // Extract path and method from HTTPRoute
+  // Extract path and method from HTTPRoute.
+  // Each `matches` list item is split out first, then `path.value` and
+  // `method` are read independently within that item — `method` and `path`
+  // can appear in either order (hand-written vs. re-exported-from-cluster
+  // YAML sort keys differently), and this keeps unrelated `value:` fields
+  // elsewhere in the route (e.g. a header modifier's `value: "..."`) from
+  // being mistaken for a route path.
   const routes: RouteInfo[] = [];
-  const pathMatches   = Array.from(routeYaml.matchAll(/value:\s*"([^"]+)"/g));
-  const methodMatches = Array.from(routeYaml.matchAll(/method:\s*(\w+)/g));
-  pathMatches.forEach((pm, i) => {
-    routes.push({
-      path: pm[1],
-      method: methodMatches[i]?.[1] ?? 'GET',
-    });
+  const matchBlocks = routeYaml.split(/\n\s*-\s*(?=method:|path:)/).slice(1);
+  matchBlocks.forEach(block => {
+    const pathMatch = block.match(/path:\s*\n\s*type:\s*"?\w+"?\s*\n\s*value:\s*"([^"]+)"/);
+    if (!pathMatch) return;
+    const methodMatch = block.match(/method:\s*"?(\w+)"?/);
+    routes.push({ path: pathMatch[1], method: methodMatch?.[1] ?? 'GET' });
   });
   if (routes.length === 0) routes.push({ path: '/', method: 'GET' });
 
@@ -169,11 +174,10 @@ const TestInfoPanel: React.FC<TestInfoPanelProps> = ({ testInfo, namespace }) =>
     return '';
   };
 
-  const buildCurl = (route: RouteInfo): string => {
+  const buildCurl = (path: string, method: string): string => {
     const base = gatewayUrl ?? 'http://<GATEWAY_URL>';
-    const path = customPath.trim() || route.path;
     const auth = buildAuthHeader();
-    const methodFlag = route.method !== 'GET' ? ` -X ${route.method}` : '';
+    const methodFlag = method !== 'GET' ? ` -X ${method}` : '';
     return `curl${methodFlag}${auth ? ' ' + auth : ''} "${base}${path}"`;
   };
 
@@ -297,10 +301,10 @@ const TestInfoPanel: React.FC<TestInfoPanelProps> = ({ testInfo, namespace }) =>
                 />
               </div>
               {testInfo.routes.map((route, i) => {
-                const cmd = buildCurl(route);
+                const cmd = buildCurl(route.path, route.method);
                 const key = `curl-${i}`;
                 return (
-                  <div key={i} style={{ marginBottom: i < testInfo.routes.length - 1 ? 12 : 0 }}>
+                  <div key={i} style={{ marginBottom: 12 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
                       <Label isCompact color="blue">{route.method}</Label>
                       <code className={styles.mutedText} style={{ fontSize: 12 }}>{route.path}</code>
@@ -317,6 +321,27 @@ const TestInfoPanel: React.FC<TestInfoPanelProps> = ({ testInfo, namespace }) =>
                   </div>
                 );
               })}
+              {customPath.trim() && (() => {
+                const cmd = buildCurl(customPath.trim(), 'GET');
+                const key = 'curl-custom';
+                return (
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                      <Label isCompact color="grey">GET</Label>
+                      <code className={styles.mutedText} style={{ fontSize: 12 }}>{customPath.trim()}</code>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+                      <pre className={styles.curlPre}>
+                        {cmd}
+                      </pre>
+                      <Button variant="plain" aria-label={t('import.testPanel.ariaCopy')} style={{ padding: 6, flexShrink: 0, marginTop: 2 }}
+                        onClick={() => copyToClipboard(cmd, key)}>
+                        {copied === key ? <CheckCircleIcon color="var(--pf-v5-global--success-color--100)" /> : <CopyIcon />}
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })()}
             </>
           )}
         </div>

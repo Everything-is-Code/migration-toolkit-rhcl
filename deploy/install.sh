@@ -402,6 +402,17 @@ deploy_frontend() {
   done
   log_ok "$(msg 'フロントエンドリソースを適用しました' 'Frontend resources applied')"
 
+  # フロントエンドは backend_url へクロスオリジンで直接アクセスするため
+  # (VITE_API_URL に backend_url を焼き込む)、backend の CORS 許可オリジンに
+  # 実際の frontend Route URL を反映する。これがないと本番クラスタでは常に
+  # ブラウザの CORS ポリシーでブロックされる。
+  local frontend_route frontend_url
+  frontend_route=$(oc get route migration-tool-frontend -n "$NAMESPACE" -o jsonpath='{.spec.host}' 2>/dev/null || echo "")
+  frontend_url="https://${frontend_route}"
+  oc set env deployment/migration-tool-backend -n "$NAMESPACE" CORS_ORIGINS="$frontend_url"
+  log_ok "$(msg "バックエンド CORS 許可オリジンを設定: $frontend_url" "Backend CORS allowed origin set: $frontend_url")"
+  oc rollout status deployment/migration-tool-backend -n "$NAMESPACE" --timeout=3m
+
   # ローカルで Vite ビルド（OOMKill 回避のため S2I 内ではビルドしない）
   local NODE_BIN="node"
   for v in 20 22 18; do

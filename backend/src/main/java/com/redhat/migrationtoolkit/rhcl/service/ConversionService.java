@@ -86,7 +86,8 @@ public class ConversionService {
         int backendCount = service.backends != null ? service.backends.size() : 0;
         boolean overrideIgnored = backendUrl != null && !backendUrl.isBlank() && backendCount > 1;
         if (overrideIgnored) {
-            LOG.warnf("externalBackendUrl override ignored for service %s: %d backends present; keeping path-based multi-backend routing",
+            LOG.warnf("externalBackendUrl override ignored for service %s: %d backends present; "
+                    + "keeping path-based multi-backend routing",
                     name, backendCount);
         }
 
@@ -1476,17 +1477,22 @@ spec:
                 continue;
             }
             Map<String, Object> rule = (Map<String, Object>) ruleMap;
-            String combineOp = String.valueOf(rule.getOrDefault("combine_op", "and")).trim().toLowerCase(Locale.ROOT);
+            String combineOp = String.valueOf(rule.getOrDefault("combine_op", "and")).trim()
+                    .toLowerCase(Locale.ROOT);
             if ("or".equals(combineOp)) {
-                gapNotes.add("combine_op=or is not supported — Authorino authorization rules are AND across patterns; OR rule skipped");
+                gapNotes.add("combine_op=or is not supported — Authorino authorization rules are AND across "
+                        + "patterns; OR rule skipped");
                 continue;
             }
-            String resourceType = String.valueOf(rule.getOrDefault("resource_type", "plain")).trim().toLowerCase(Locale.ROOT);
+            String resourceType = String.valueOf(rule.getOrDefault("resource_type", "plain")).trim()
+                    .toLowerCase(Locale.ROOT);
             if ("liquid".equals(resourceType)) {
-                gapNotes.add("resource_type=liquid is not converted — path gating ignored; claim patterns may still apply globally");
+                gapNotes.add("resource_type=liquid is not converted — path gating ignored; claim patterns may "
+                        + "still apply globally");
             }
             if (!isCatchAllJwtClaimResource(rule)) {
-                gapNotes.add("path/method-gated jwt_claim_check rules are applied globally in AuthPolicy (no Authorino when/path scoping in P1)");
+                gapNotes.add("path/method-gated jwt_claim_check rules are applied globally in AuthPolicy "
+                        + "(no Authorino when/path scoping in P1)");
             }
             Object opsRaw = rule.get("operations");
             if (!(opsRaw instanceof List<?> ops)) {
@@ -1497,8 +1503,10 @@ spec:
                     continue;
                 }
                 Map<String, Object> op = (Map<String, Object>) opMap;
-                String claimType = String.valueOf(op.getOrDefault("jwt_claim_type", "plain")).trim().toLowerCase(Locale.ROOT);
-                String valueType = String.valueOf(op.getOrDefault("value_type", "plain")).trim().toLowerCase(Locale.ROOT);
+                String claimType = String.valueOf(op.getOrDefault("jwt_claim_type", "plain")).trim()
+                        .toLowerCase(Locale.ROOT);
+                String valueType = String.valueOf(op.getOrDefault("value_type", "plain")).trim()
+                        .toLowerCase(Locale.ROOT);
                 if ("liquid".equals(claimType) || "liquid".equals(valueType)) {
                     gapNotes.add("liquid jwt_claim/value is not converted — operation skipped");
                     continue;
@@ -1594,7 +1602,8 @@ spec:
         }
         String authType = service.authentication != null ? service.authentication.type : "none";
         if (!"jwt".equals(authType)) {
-            LOG.warnf("keycloak_role_check enabled but authentication is '%s' (not jwt) — skipping AuthPolicy role rule",
+            LOG.warnf("keycloak_role_check enabled but authentication is '%s' (not jwt) — "
+                    + "skipping AuthPolicy role rule",
                     authType);
             return authPolicyYaml;
         }
@@ -1769,7 +1778,8 @@ spec:
             package ipcheck
             import future.keywords
             cidrs := [%s]
-            # WARNING: peer connection IP under Authorino; for end-client IP allowlists prefer AuthorizationPolicy (remoteIpBlocks).
+            # WARNING: peer connection IP under Authorino; for end-client IP allowlists prefer
+            # AuthorizationPolicy (remoteIpBlocks).
             client_ip := input.source.address
 %s""".formatted(cidrList, allowBody);
     }
@@ -1989,7 +1999,8 @@ spec:
                 // Best-effort: map concurrent connections to a per-second rate ceiling.
                 String limitName = edgeLimiterName(limiter, "edge_conn", idx++);
                 limitBlocks.put(limitName, """
-      # WARNING: 3scale connection_limiters mapped to a per-second rate ceiling; concurrent-connection semantics are not preserved
+      # WARNING: 3scale connection_limiters mapped to a per-second rate ceiling; concurrent-connection
+      # semantics are not preserved
       rates:
         - limit: %d
           window: 1s
@@ -2590,7 +2601,8 @@ spec:
             String polAuthType = String.valueOf(cfg.getOrDefault("auth_type", "user_key"));
             StringBuilder stringData = new StringBuilder();
             if ("user_key".equals(polAuthType)) {
-                String userKey = String.valueOf(cfg.getOrDefault("user_key", ConversionConstants.CREDENTIAL_PLACEHOLDER));
+                String userKey = String.valueOf(
+                        cfg.getOrDefault("user_key", ConversionConstants.CREDENTIAL_PLACEHOLDER));
                 stringData.append(String.format("  user_key: \"%s\"%n", userKey));
             } else {
                 String appId  = String.valueOf(cfg.getOrDefault("app_id",  ConversionConstants.CREDENTIAL_PLACEHOLDER));
@@ -2957,7 +2969,8 @@ If a mapping-rule path matches **no** mount, conversion falls back to **all** ba
 
         boolean hasUrlRewriting = findUrlRewritingPolicy(service) != null;
         String urlRewritingFile = hasUrlRewriting
-                ? "| envoyfilter-url-rewriting.yaml | Reproduces the 3scale URL Rewriting policy via Lua filter (PCRE→Lua pattern conversion is best-effort — verify before use) |\n"
+                ? "| envoyfilter-url-rewriting.yaml | Reproduces the 3scale URL Rewriting policy via Lua filter "
+                        + "(PCRE→Lua pattern conversion is best-effort — verify before use) |\n"
                 : "";
 
         String tlsFile = includeTlsPolicy
@@ -2969,7 +2982,8 @@ If a mapping-rule path matches **no** mount, conversion falls back to **all** ba
         Policy contentLimits = findContentLimitsPolicy(service);
         Integer requestLimit = contentLimits != null ? resolveContentLimitBytes(contentLimits, true) : null;
         String contentLimitsFile = (requestLimit != null && requestLimit > 0)
-                ? "| envoyfilter-content-limits.yaml | Envoy buffer filter enforcing request body byte limit from 3scale content_limits |\n"
+                ? "| envoyfilter-content-limits.yaml | Envoy buffer filter enforcing request body byte limit "
+                        + "from 3scale content_limits |\n"
                 : "";
 
         String fileList = loggingFile

@@ -352,7 +352,8 @@ public class ThreeScaleExportService {
                 page++;
             }
         } catch (Exception e) {
-            LOG.warnf(e, "Failed to fetch backend catalog: %s — continuing with empty catalog (per-backend GET fallback)",
+            LOG.warnf(e,
+                    "Failed to fetch backend catalog: %s — continuing with empty catalog (per-backend GET fallback)",
                     e.getMessage());
         }
         if (catalog.isEmpty()) {

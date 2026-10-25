@@ -20,7 +20,8 @@ public interface ThreeScaleClient {
     @Path("/admin/api/services.json")
     Map<String, Object> getServices(@QueryParam("access_token") String accessToken,
                                      @QueryParam("page") @DefaultValue("1") int page,
-                                     @QueryParam("per_page") @DefaultValue(ConversionConstants.LIST_PAGE_SIZE_DEFAULT) int perPage);
+                                     @QueryParam("per_page")
+                                     @DefaultValue(ConversionConstants.LIST_PAGE_SIZE_DEFAULT) int perPage);
 
     @GET
     @Path("/admin/api/services/{serviceId}.json")
@@ -31,7 +32,8 @@ public interface ThreeScaleClient {
     @Path("/admin/api/backend_apis.json")
     Map<String, Object> getBackends(@QueryParam("access_token") String accessToken,
                                      @QueryParam("page") @DefaultValue("1") int page,
-                                     @QueryParam("per_page") @DefaultValue(ConversionConstants.LIST_PAGE_SIZE_DEFAULT) int perPage);
+                                     @QueryParam("per_page")
+                                     @DefaultValue(ConversionConstants.LIST_PAGE_SIZE_DEFAULT) int perPage);
 
     @GET
     @Path("/admin/api/services/{serviceId}/backend_usages.json")
@@ -71,7 +73,8 @@ public interface ThreeScaleClient {
     @Path("/admin/api/applications.json")
     Map<String, Object> getApplications(@QueryParam("access_token") String accessToken,
                                          @QueryParam("page") @DefaultValue("1") int page,
-                                         @QueryParam("per_page") @DefaultValue(ConversionConstants.LIST_PAGE_SIZE_DEFAULT) int perPage);
+                                         @QueryParam("per_page")
+                                         @DefaultValue(ConversionConstants.LIST_PAGE_SIZE_DEFAULT) int perPage);
 
     @GET
     @Path("/admin/api/applications/{applicationId}/keys.json")
