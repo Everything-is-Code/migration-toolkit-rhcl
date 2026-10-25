@@ -408,10 +408,14 @@ deploy_frontend() {
   # ブラウザの CORS ポリシーでブロックされる。
   local frontend_route frontend_url
   frontend_route=$(oc get route migration-tool-frontend -n "$NAMESPACE" -o jsonpath='{.spec.host}' 2>/dev/null || echo "")
-  frontend_url="https://${frontend_route}"
-  oc set env deployment/migration-tool-backend -n "$NAMESPACE" CORS_ORIGINS="$frontend_url"
-  log_ok "$(msg "バックエンド CORS 許可オリジンを設定: $frontend_url" "Backend CORS allowed origin set: $frontend_url")"
-  oc rollout status deployment/migration-tool-backend -n "$NAMESPACE" --timeout=3m
+  if [ -n "$frontend_route" ]; then
+    frontend_url="https://${frontend_route}"
+    oc set env deployment/migration-tool-backend -n "$NAMESPACE" CORS_ORIGINS="$frontend_url"
+    log_ok "$(msg "バックエンド CORS 許可オリジンを設定: $frontend_url" "Backend CORS allowed origin set: $frontend_url")"
+    oc rollout status deployment/migration-tool-backend -n "$NAMESPACE" --timeout=3m
+  else
+    log_warn "$(msg 'frontend Route が見つからないため CORS_ORIGINS を設定しませんでした' 'Frontend Route not found; CORS_ORIGINS not set')"
+  fi
 
   # ローカルで Vite ビルド（OOMKill 回避のため S2I 内ではビルドしない）
   local NODE_BIN="node"
