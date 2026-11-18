@@ -15,13 +15,26 @@ export interface TestInfo {
   apiKey?: string;
 }
 
+/**
+ * Strip one pair of matching YAML quotes (and a trailing comment) from a scalar.
+ * The backend serializes manifests with every string double-quoted
+ * (`name: "my-api-gateway"`), while hand-edited YAML is usually unquoted; both
+ * must yield the bare value or the Gateway lookup URL ends up containing quotes.
+ */
+export function unquoteYamlScalar(raw: string): string {
+  const v = raw.trim();
+  const quoted = v.match(/^(["'])(.*?)\1(?:\s+#.*)?$/);
+  if (quoted) return quoted[2];
+  return v.replace(/\s+#.*$/, '');
+}
+
 export function parseTestInfo(edits: EditMap): TestInfo {
   const gatewayYaml  = edits['gateway.yaml']  ?? '';
   const routeYaml    = edits['httproute.yaml'] ?? '';
   const policyYaml   = edits['policy.yaml']   ?? '';
 
   const gwNameMatch = gatewayYaml.match(/^  name:\s*(.+)$/m);
-  const gatewayName = gwNameMatch ? gwNameMatch[1].trim() : '';
+  const gatewayName = gwNameMatch ? unquoteYamlScalar(gwNameMatch[1]) : '';
 
   const routes: RouteInfo[] = [];
   // Split each `matches` list item first, then read `path.value` and `method`

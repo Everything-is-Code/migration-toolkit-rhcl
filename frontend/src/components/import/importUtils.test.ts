@@ -43,6 +43,18 @@ describe('parseTestInfo', () => {
     expect(info.apiKey).toBe('abc12345');
   });
 
+  it.each([
+    ['double-quoted, as the backend serializer emits', 'metadata:\n  name: "my-api-gateway"\n  namespace: "ns"\n'],
+    ['unquoted, as hand-written YAML', 'metadata:\n  name: my-api-gateway\n'],
+    ['single-quoted', "metadata:\n  name: 'my-api-gateway'\n"],
+    ['with a trailing comment', 'metadata:\n  name: "my-api-gateway"  # generated\n'],
+  ])('extracts the bare gateway name (%s)', (_label, gatewayYaml) => {
+    const info = parseTestInfo({ 'gateway.yaml': gatewayYaml });
+    // A quote left in the name ends up in /api/gateway/info?name=..., which the
+    // backend turns into an invalid Kubernetes URL ("Illegal character in path").
+    expect(info.gatewayName).toBe('my-api-gateway');
+  });
+
   it('defaults route and auth when yaml is empty', () => {
     const info = parseTestInfo({});
     expect(info.routes).toEqual([{ path: '/', method: 'GET' }]);
